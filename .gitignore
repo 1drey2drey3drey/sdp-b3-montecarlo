@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Credenciais e chaves (R8 - NUNCA versionar)
+.env
+*.env
+!infra/config.env.example
+*.pem
+*.key
+*.ppk
+credentials
+.aws/
+
+# Estado local de deploy e logs temporarios
+infra/.deploy_state*
+*.log
+.DS_Store
+Thumbs.db
