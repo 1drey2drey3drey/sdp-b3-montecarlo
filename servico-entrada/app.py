@@ -16,7 +16,7 @@ import urllib.request
 import uuid
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException, Response
+from fastapi import FastAPI, Header, HTTPException, Path, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from db import RepositorioEntrada
@@ -253,8 +253,8 @@ def criar_app(
     @app.put("/interno/simulacoes/{simulacao_id}/lotes/{lote_id}")
     def receber_lote_concluido(
         simulacao_id: str,
-        lote_id: int,
         payload: CallbackLoteRequest,
+        lote_id: int = Path(..., ge=1, description="Número do lote, de 1 até total_lotes da simulação"),
     ) -> dict[str, Any]:
         try:
             resultado = _repo().registrar_lote_e_consolidar(
@@ -268,6 +268,9 @@ def criar_app(
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            # Lote fora do intervalo 1..total_lotes: erro permanente, não deve ser somado
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         logger.info(
             "[%s|%s] Lote %d/%d da simulacao=%s recebido de %s (%s) | ja_contabilizado=%s | concluido_agora=%s",

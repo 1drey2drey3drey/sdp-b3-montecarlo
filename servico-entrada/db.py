@@ -265,7 +265,12 @@ class RepositorioEntrada:
         duracao_segundos: float,
         metricas: dict[str, Any],
     ) -> dict[str, Any]:
-        """Registra o lote exatamente uma vez (transação condicional) e consolida ao completar."""
+        """Registra o lote exatamente uma vez (transação condicional) e consolida ao completar.
+
+        Levanta KeyError se a simulação não existe e ValueError se o lote está fora de 1..total_lotes.
+        """
+        if int(lote_id) < 1:
+            raise ValueError(f"Lote {lote_id} inválido: o número do lote começa em 1.")
         agora = _agora_iso()
         item_lote = {
             "simulacao_id": simulacao_id,
@@ -295,9 +300,10 @@ class RepositorioEntrada:
                                 "TableName": self.nome_pedidos,
                                 "Key": _serializar_item({"simulacao_id": simulacao_id}),
                                 "UpdateExpression": "ADD lotes_concluidos :um SET atualizado_em = :agora",
-                                "ConditionExpression": "attribute_exists(simulacao_id)",
+                                # Só soma se a simulação existe E o lote está dentro de 1..total_lotes
+                                "ConditionExpression": "attribute_exists(simulacao_id) AND total_lotes >= :lote",
                                 "ExpressionAttributeValues": _serializar_item(
-                                    {":um": 1, ":agora": agora}
+                                    {":um": 1, ":agora": agora, ":lote": int(lote_id)}
                                 ),
                             }
                         },
@@ -311,7 +317,8 @@ class RepositorioEntrada:
                     continue
                 if exc.response["Error"]["Code"] == "TransactionCanceledException":
                     codigos = _motivos_cancelamento(exc)
-                    # Motivo 0 = lote já inserido; Motivo 1 = simulação inexistente
+                    # Motivo 0 = lote já inserido;
+                    # Motivo 1 = simulação inexistente OU lote acima de total_lotes
                     if codigos and codigos[0] == "ConditionalCheckFailed":
                         ja_contabilizado = True
                         break
@@ -322,7 +329,17 @@ class RepositorioEntrada:
                     if existente is not None:
                         ja_contabilizado = True
                         break
-                    raise KeyError(f"Simulação {simulacao_id} não encontrada.") from exc
+                    pedido_existente = self.obter_pedido_cru(simulacao_id)
+                    if pedido_existente is None:
+                        raise KeyError(f"Simulação {simulacao_id} não encontrada.") from exc
+                    total = int(pedido_existente["total_lotes"])
+                    if int(lote_id) > total:
+                        raise ValueError(
+                            f"Lote {lote_id} fora do intervalo da simulação {simulacao_id} (1 a {total})."
+                        ) from exc
+                    # Cancelamento por outro motivo (ex.: conflito persistente): erro transitório,
+                    # vira HTTP 500 e o worker repete o callback com backoff.
+                    raise
                 raise
 
         pedido = self.obter_pedido_cru(simulacao_id)

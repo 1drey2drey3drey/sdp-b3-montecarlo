@@ -107,7 +107,13 @@ class FakeDynamoStore:
                 key_dict = _deserializar_item(u["Key"])
                 key = self._chave(tbl, key_dict)
                 cond = u.get("ConditionExpression", "")
-                if "attribute_exists" in cond and key not in self.tabelas[tbl]:
+                vals_cond = _deserializar_item(u.get("ExpressionAttributeValues", {}))
+                fora_do_intervalo = (
+                    "total_lotes >= :lote" in cond
+                    and key in self.tabelas[tbl]
+                    and int(self.tabelas[tbl][key]["total_lotes"]) < int(vals_cond[":lote"])
+                )
+                if ("attribute_exists" in cond and key not in self.tabelas[tbl]) or fora_do_intervalo:
                     razoes = [{"Code": "None"} for _ in TransactItems]
                     razoes[idx] = {"Code": "ConditionalCheckFailed"}
                     raise ClientError(
@@ -570,3 +576,38 @@ def test_worker_nao_repete_erro_permanente_404() -> None:
             metricas={"n_cenarios": 100},
         )
     assert http_adapter.chamadas == 1
+
+
+def test_callback_rejeita_lote_fora_do_intervalo_sem_somar() -> None:
+    """Um callback com lote fora de 1..total_lotes não pode somar no contador nem consolidar cedo."""
+    store, _sqs, _s3, client, _http, _worker_a, _worker_b = _montar_ambiente()
+
+    r = client.post(
+        "/simulacoes",
+        json={"carteira": {"PETR4": 1.0}, "cenarios": 4_000, "num_lotes": 4, "dias_uteis": 20},
+        headers={"Idempotency-Key": str(uuid.uuid4())},
+    )
+    assert r.status_code == 201
+    sim_id = r.json()["simulacao"]["simulacao_id"]
+
+    corpo = {
+        "worker_id": "i-forjado",
+        "worker_az": "us-east-1a",
+        "s3_key": "resultados/falso.json",
+        "duracao_segundos": 0.1,
+        "metricas": {"n_cenarios": 1_000},
+    }
+
+    # Lote acima do total (5 de 4) e lote zero devem ser recusados com 422
+    for lote_invalido in (5, 999, 0):
+        resp = client.put(f"/interno/simulacoes/{sim_id}/lotes/{lote_invalido}", json=corpo)
+        assert resp.status_code == 422, (lote_invalido, resp.text)
+
+    pedido = store.tabelas["sdp-pedidos-simulacao"][(sim_id,)]
+    assert int(pedido["lotes_concluidos"]) == 0
+    assert pedido["status"] != "CONCLUIDO"
+    assert not [k for k in store.tabelas["sdp-lotes-recebidos"] if k[0] == sim_id]
+
+    # Simulação inexistente continua retornando 404
+    resp_404 = client.put("/interno/simulacoes/nao-existe/lotes/1", json=corpo)
+    assert resp_404.status_code == 404
